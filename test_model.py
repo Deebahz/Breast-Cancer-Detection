@@ -22,10 +22,27 @@ from core.views import load_model, process_medical_image
 from core.models import MedicalReport, Prediction
 
 def create_test_image():
-    """Create a simple test image for testing."""
-    # Create a simple 224x224 grayscale image
-    test_image = np.random.randint(0, 255, (224, 224), dtype=np.uint8)
-    image = Image.fromarray(test_image, mode='L')
+    """Create a synthetic normal/benign mammogram-like image for testing."""
+    # Create a 224x224 grayscale image that looks like normal breast tissue
+    base_pattern = np.full((224, 224), 120, dtype=np.float32)  # Use float32 to avoid overflow
+
+    # Add subtle tissue-like variations (fibroglandular tissue patterns)
+    for i in range(0, 224, 30):
+        for j in range(0, 224, 30):
+            # Create small patches of slightly different density
+            patch_size = 25
+            if i + patch_size <= 224 and j + patch_size <= 224:
+                variation = np.random.randint(-5, 6)  # Very small variation
+                base_pattern[i:i+patch_size, j:j+patch_size] += variation
+
+    # Add very subtle noise (like quantum noise in medical imaging)
+    noise = np.random.normal(0, 3, (224, 224))
+    base_pattern += noise
+
+    # Clip to valid range and convert to uint8
+    base_pattern = np.clip(base_pattern, 50, 200).astype(np.uint8)
+
+    image = Image.fromarray(base_pattern, mode='L')
 
     # Save to a temporary location
     test_dir = os.path.join(settings.MEDIA_ROOT, 'test_images')
@@ -78,7 +95,7 @@ def test_prediction():
         # Test prediction
         result = process_medical_image(mock_report)
 
-        print("✅ Prediction successful:")
+        print(" Prediction successful:")
         print(f"   - Result: {result['result']}")
         print(f"   - Confidence: {result['confidence']}%")
         print(f"   - Findings: {result['findings']}")
@@ -117,6 +134,7 @@ def main():
     print("✅ ALL TESTS PASSED!")
     print("The system is ready for use with the local model.")
     print("=" * 50)
+    
 
 if __name__ == "__main__":
     main()
