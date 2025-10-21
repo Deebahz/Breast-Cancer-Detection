@@ -16,8 +16,15 @@ Including another URLconf
 """
 from django.contrib import admin
 from django.urls import include, path
+from django.conf import settings
+from django.conf.urls.static import static
+from core import views as core_views
 
 urlpatterns = [
     path('admin/', admin.site.urls),
+    path('admin/download/report/<int:report_id>/pdf/', core_views.download_report_pdf, name='admin_download_report_pdf'),
+    path('admin/download/prediction/<int:prediction_id>/pdf/', core_views.download_prediction_pdf, name='admin_download_prediction_pdf'),
     path('', include('users.urls')),
 ]
+if settings.DEBUG:
+    urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
