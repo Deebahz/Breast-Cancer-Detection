@@ -50,20 +50,14 @@ def upload_report(request):
             )
 
             # Create prediction for the report
-            from django.conf import settings
-            from core.views import create_prediction_for_report
-            import os
-            import torch
-
-            # Load model path from settings
-            model_path = getattr(settings, 'BREAST_CANCER_MODEL_PATH', None)
-            if model_path and os.path.exists(model_path):
-                # Optionally, you can reload the model here if needed
-                pass
-            else:
-                messages.warning(request, 'Model path is not configured or model file not found. Using fallback.')
-
             prediction = create_prediction_for_report(medical_report)
+
+            # Check prediction result
+            if prediction.result == 'error':
+                # Validation failed - delete the report and show error
+                medical_report.delete()
+                messages.error(request, f'Upload failed: {prediction.findings}')
+                return redirect('upload_report')
 
             # Check if fallback model was used
             from core.views import model
@@ -643,11 +637,12 @@ The CancerMamo Team
 class CustomPasswordResetView(PasswordResetView):
     template_name = 'users/password_reset.html'
     email_template_name = 'users/password_reset_email.html'
-    success_url = '/password-reset/done/'
+    success_url = '/login/password_reset_done/'
+    
 
 class CustomPasswordResetConfirmView(PasswordResetConfirmView):
     template_name = 'users/password_reset_confirm.html'
-    success_url = '/password-reset/complete/'
+    success_url = '/password_reset/complete/'
 
 class CustomPasswordResetDoneView(PasswordResetDoneView):
     template_name = 'users/password_reset_done.html'
