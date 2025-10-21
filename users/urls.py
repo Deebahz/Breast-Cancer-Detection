@@ -1,6 +1,7 @@
 from django.urls import path
 from . import views
 from django.contrib.auth import views as auth_views
+from core import views as core_views
 
 urlpatterns = [
     path('login/', views.user_login, name='login'),
@@ -21,7 +22,9 @@ urlpatterns = [
 
     # Password reset URLs
     path('login/reset_password/', views.CustomPasswordResetView.as_view(), name='password_reset'),
-    path('login/password-reset/done/', views.CustomPasswordResetDoneView.as_view(), name='password_reset_done'),
+    path('login/password_reset_done/', views.CustomPasswordResetDoneView.as_view(), name='password_reset_done'),
     path('login/password-reset-confirm/<uidb64>/<token>/', views.CustomPasswordResetConfirmView.as_view(), name='password_reset_confirm'),
     path('password-reset/complete/', views.CustomPasswordResetCompleteView.as_view(), name='password_reset_complete'),
+
+
 ]
