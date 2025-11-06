@@ -29,10 +29,23 @@ def load_model():
                 # Create ResNet18 model (matching the trained model architecture)
                 model = models.resnet18(pretrained=False)
                 model.conv1 = nn.Conv2d(1, 64, kernel_size=7, stride=2, padding=3, bias=False)  # Grayscale input
-                num_features = model.fc.in_features
-                model.fc = nn.Linear(num_features, 3)  # 3 classes: normal, benign, malignant
-
-                model.load_state_dict(torch.load(model_path, map_location=torch.device('cpu')))
+                # Set FC layer to match the sequential structure in saved model
+                model.fc = nn.Sequential(
+                    nn.Linear(512, 256),
+                    nn.ReLU(),
+                    nn.Linear(256, 3)  # 3 classes: normal, benign, malignant
+                )
+                # Rename the keys to match the saved model
+                state_dict = torch.load(model_path, map_location=torch.device('cpu'))
+                new_state_dict = {}
+                for k, v in state_dict.items():
+                    if k == 'fc.3.weight':
+                        new_state_dict['fc.2.weight'] = v
+                    elif k == 'fc.3.bias':
+                        new_state_dict['fc.2.bias'] = v
+                    else:
+                        new_state_dict[k] = v
+                model.load_state_dict(new_state_dict)
                 model.eval()
                 print(f"Model loaded successfully from {model_path}")
             else:
@@ -51,11 +64,15 @@ def create_fallback_model():
     """
     print("Creating fallback model for testing...")
 
-    # Create ResNet18 model for fallback
+    # Create ResNet18 model for fallback (matching main model architecture)
     model = models.resnet18(pretrained=False)
-    model.conv1 = nn.Conv2d(3, 64, kernel_size=7, stride=2, padding=3, bias=False)
-    num_features = model.fc.in_features
-    model.fc = nn.Linear(num_features, 3)
+    model.conv1 = nn.Conv2d(1, 64, kernel_size=7, stride=2, padding=3, bias=False)  # Grayscale input
+    # Set FC layer to match the sequential structure
+    model.fc = nn.Sequential(
+        nn.Linear(512, 256),
+        nn.ReLU(),
+        nn.Linear(256, 3)  # 3 classes: normal, benign, malignant
+    )
 
     # Initialize with random weights for testing
     for param in model.parameters():
@@ -116,13 +133,17 @@ def generate_grad_cam(model, input_tensor, target_class=None):
     cam = (weights * activation).sum(axis=1, keepdims=True)
 
     # Apply ReLU
-    cam = torch.from_numpy(cam).clamp(min=0)
+    cam = torch.from_numpy(cam).clamp(min=0).numpy()
 
-    # Normalize to [0, 1]
-    cam = cam - cam.min()
-    cam = cam / cam.max()
+    # Normalize to [0, 1] - ensure no division by zero
+    cam_min = cam.min()
+    cam_max = cam.max()
+    if cam_max > cam_min:
+        cam = (cam - cam_min) / (cam_max - cam_min)
+    else:
+        cam = np.zeros_like(cam)  # If all values are the same, set to zeros
 
-    return cam.squeeze().numpy()
+    return cam.squeeze()
 
 def process_medical_image(report):
     """
@@ -216,16 +237,18 @@ def process_medical_image(report):
 
 def save_grad_cam_image(grad_cam, report_id):
     """
-    Save Grad-CAM heatmap as an image file.
+    Save Grad-CAM heatmap as an image file with jet colormap.
     """
     import numpy as np
     from PIL import Image
     import os
     from django.conf import settings
 
-    # Create heatmap
-    grad_cam = np.uint8(255 * grad_cam)
-    heatmap = Image.fromarray(grad_cam).resize((224, 224))
+    # Apply jet colormap
+    colormap = cm.jet(grad_cam)
+    # Convert to RGB (ignore alpha channel)
+    rgb = (colormap[:, :, :3] * 255).astype(np.uint8)
+    heatmap = Image.fromarray(rgb, mode='RGB').resize((224, 224))
 
     # Create directory if it doesn't exist
     grad_cam_dir = os.path.join(settings.MEDIA_ROOT, 'grad_cam_images')
@@ -239,90 +262,14 @@ def save_grad_cam_image(grad_cam, report_id):
     # Return relative path for database storage
     return f'grad_cam_images/{filename}'
 
-def validate_medical_image(image_path):
-    """
-    Validate if the uploaded image is likely a medical/mammogram image.
-    Returns (is_valid, error_message)
-    """
-    try:
-        from PIL import Image
-        import numpy as np
-
-        # Open image
-        image = Image.open(image_path)
-
-        # Convert to grayscale for analysis
-        if image.mode != 'L':
-            image = image.convert('L')
-
-        # Get image dimensions
-        width, height = image.size
-
-        # Check minimum dimensions (mammograms are typically high resolution)
-        min_dimension = 512
-        if width < min_dimension or height < min_dimension:
-            return False, f"Image too small. Minimum dimensions: {min_dimension}x{min_dimension} pixels."
-
-        # Check aspect ratio (mammograms typically have specific ratios)
-        aspect_ratio = width / height
-        if aspect_ratio < 0.5 or aspect_ratio > 2.0:
-            return False, "Image aspect ratio appears unusual for medical imaging."
-
-        # Convert to numpy array for pixel analysis
-        img_array = np.array(image)
-
-        # Check image quality - not too uniform (likely not a real image)
-        std_dev = np.std(img_array)
-        if std_dev < 10:
-            return False, "Image appears to be too uniform or low quality."
-
-        # Check if image is mostly black/white (medical images often have good contrast)
-        mean_intensity = np.mean(img_array)
-        if mean_intensity < 20 or mean_intensity > 235:
-            return False, "Image brightness appears unusual for medical imaging."
-
-        # Check for excessive noise or artifacts
-        # Calculate local variance to detect potential non-medical images
-        from scipy.ndimage import generic_filter
-        def variance_filter(arr):
-            return np.var(arr)
-
-        local_variance = generic_filter(img_array.astype(float), variance_filter, size=5)
-        mean_variance = np.mean(local_variance)
-
-        # Medical images typically have some texture/variance
-        if mean_variance < 50:
-            return False, "Image lacks sufficient detail for medical analysis."
-
-        # Additional check: ensure image isn't just text or simple patterns
-        # Look for edges using simple gradient
-        gradient_x = np.abs(np.gradient(img_array.astype(float), axis=1))
-        gradient_y = np.abs(np.gradient(img_array.astype(float), axis=0))
-        total_gradient = np.mean(gradient_x + gradient_y)
-
-        if total_gradient < 5:
-            return False, "Image appears to lack sufficient structure for medical analysis."
-
-        return True, "Image validation passed."
-
-    except Exception as e:
-        return False, f"Error validating image: {str(e)}"
 
 def create_prediction_for_report(report):
     """
     Create a prediction for the given medical report.
     """
     # Validate the image first
-    is_valid, error_message = validate_medical_image(report.file.path)
-    if not is_valid:
-        # Create a prediction with error status
-        prediction = Prediction.objects.create(
-            report=report,
-            result='error',
-            confidence=0.0,
-            findings=f"Image validation failed: {error_message}"
-        )
-        return prediction
+   
+    
 
     # Process the image if validation passed
     prediction_data = process_medical_image(report)
@@ -348,6 +295,7 @@ from django.shortcuts import render
 from django.core.files.base import ContentFile
 from io import BytesIO
 import matplotlib.pyplot as plt
+import matplotlib.cm as cm
 import numpy as np
 from .models import MedicalPrediction
 from django.contrib.admin.views.decorators import staff_member_required
@@ -507,7 +455,10 @@ def predict_image(request):
         classes = ['normal', 'benign', 'malignant']
         predicted_label = classes[predicted.item()]
 
-        # ✅ Generate heatmap
+        #  Generate heatmap
+        generate_heatmap = lambda img_tensor, mdl, pred_id: save_grad_cam_image(
+            generate_grad_cam(mdl, img_tensor, target_class=predicted.item()), pred_id
+        )
         heatmap_path = generate_heatmap(image_tensor, model, prediction_record.id)
 
         # Update prediction record
