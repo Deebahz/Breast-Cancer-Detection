@@ -532,6 +532,16 @@ def admin_user_management(request):
     user_count = user_login_counts.count()
     average_logins = total_logins / user_count if user_count > 0 else 0
 
+    # Get prediction statistics for charts
+    from core.models import Prediction
+    prediction_stats = Prediction.objects.all()
+
+    # Count predictions by result
+    malignant_count = prediction_stats.filter(result='high').count()
+    benign_count = prediction_stats.filter(result='medium').count()
+    normal_count = prediction_stats.filter(result='low').count()
+    total_predictions = prediction_stats.count()
+
     # Handle user deletion
     if request.method == 'POST':
         user_id_to_delete = request.POST.get('delete_user_id')
@@ -556,6 +566,10 @@ def admin_user_management(request):
         'user_count': user_count,
         'total_logins': total_logins,
         'average_logins': round(average_logins, 2),
+        'malignant_count': malignant_count,
+        'benign_count': benign_count,
+        'normal_count': normal_count,
+        'total_predictions': total_predictions,
     }
     return render(request, 'users/admin_user_management.html', context)
 # Contact form view

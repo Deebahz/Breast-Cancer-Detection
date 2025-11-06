@@ -69,14 +69,14 @@
 
     <!-- Statistics -->
     <div class="row">
-        <div class="col-md-4">
+        <div class="col-md-3">
             <div class="stats-card text-center">
                 <h5>Total Users</h5>
                 <h3 class="login-count">{{ user_count }}</h3>
                 <p class="text-muted">Users who logged in during selected period</p>
             </div>
         </div>
-        <div class="col-md-4">
+        <div class="col-md-3">
             <div class="stats-card text-center">
                 <h5>Total Logins</h5>
                 <h3 class="login-count">
@@ -85,13 +85,30 @@
                 <p class="text-muted">Total login events</p>
             </div>
         </div>
-        <div class="col-md-4">
+        <div class="col-md-3">
             <div class="stats-card text-center">
                 <h5>Average Logins</h5>
                 <h3 class="login-count">
                     {{ average_logins }}
                 </h3>
                 <p class="text-muted">Per user average</p>
+            </div>
+        </div>
+        <div class="col-md-3">
+            <div class="stats-card text-center">
+                <h5>Total Predictions</h5>
+                <h3 class="login-count">{{ total_predictions }}</h3>
+                <p class="text-muted">All predictions made</p>
+            </div>
+        </div>
+    </div>
+
+    <!-- Prediction Statistics Chart -->
+    <div class="row mt-4">
+        <div class="col-md-12">
+            <div class="stats-card">
+                <h5>Prediction Distribution</h5>
+                <canvas id="predictionChart" width="400" height="200"></canvas>
             </div>
         </div>
     </div>
@@ -152,5 +169,48 @@
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<script>
+    // Prediction Distribution Chart
+    const ctx = document.getElementById('predictionChart').getContext('2d');
+    const predictionChart = new Chart(ctx, {
+        type: 'pie',
+        data: {
+            labels: ['Normal (Low Risk)', 'Benign (Medium Risk)', 'Malignant (High Risk)'],
+            datasets: [{
+                label: 'Prediction Distribution',
+                data: [parseInt('{{ normal_count|default:0 }}'), parseInt('{{ benign_count|default:0 }}'), parseInt('{{ malignant_count|default:0 }}')],
+                backgroundColor: [
+                    'rgba(40, 167, 69, 0.8)',   // Green for normal
+                    'rgba(255, 193, 7, 0.8)',   // Yellow for benign
+                    'rgba(220, 53, 69, 0.8)'    // Red for malignant
+                ],
+                borderColor: [
+                    'rgba(40, 167, 69, 1)',
+                    'rgba(255, 193, 7, 1)',
+                    'rgba(220, 53, 69, 1)'
+                ],
+                borderWidth: 2
+            }]
+        },
+        options: {
+            responsive: true,
+            plugins: {
+                legend: {
+                    position: 'bottom',
+                },
+                tooltip: {
+                    callbacks: {
+                        label: function(context) {
+                            const total = context.dataset.data.reduce((a, b) => a + b, 0);
+                            const percentage = ((context.parsed / total) * 100).toFixed(1);
+                            return context.label + ': ' + context.parsed + ' (' + percentage + '%)';
+                        }
+                    }
+                }
+            }
+        }
+    });
+</script>
 </body>
 </html>
