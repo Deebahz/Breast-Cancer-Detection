@@ -3,6 +3,7 @@ from django.http import HttpResponse
 from django.urls import reverse
 from django.utils.html import format_html
 from .models import MedicalReport, Prediction
+from .models import Article
 import csv
 from reportlab.pdfgen import canvas
 from reportlab.lib.pagesizes import letter
@@ -127,3 +128,11 @@ class PredictionAdmin(admin.ModelAdmin):
 
         return response
     download_csv.short_description = "Download selected predictions as CSV"
+
+
+@admin.register(Article)
+class ArticleAdmin(admin.ModelAdmin):
+    list_display = ('title', 'is_published', 'created_at', 'updated_at')
+    search_fields = ('title',)
+    list_filter = ('is_published', 'created_at')
+    prepopulated_fields = {"slug": ("title",)}

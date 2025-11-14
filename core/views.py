@@ -1,6 +1,7 @@
 from django.shortcuts import render
 from django.conf import settings
 from .models import MedicalReport, Prediction
+from .models import Article
 import random
 import os
 from PIL import Image
@@ -9,6 +10,9 @@ import torch
 import torchvision.transforms as transforms
 from torchvision import models
 import torch.nn as nn
+import matplotlib.cm as cm
+from django.contrib.auth.decorators import login_required
+
 
 # Global model variable
 model = None
@@ -263,13 +267,130 @@ def save_grad_cam_image(grad_cam, report_id):
     return f'grad_cam_images/{filename}'
 
 
+def is_mammogram_image(image_path):
+    """
+    Detect if the image is a mammogram using image characteristics.
+    Mammograms typically have:
+    - High aspect ratio (height > width or width > height)
+    - High intensity variation (grayscale gradients)
+    - Dense tissue patterns typical of breast imaging
+    Returns True if image appears to be a mammogram, False otherwise.
+    """
+    try:
+        image = Image.open(image_path)
+        
+        # Check aspect ratio (mammograms are typically taller or wider than square)
+        width, height = image.size
+        aspect_ratio = max(width, height) / min(width, height)
+        
+        # Mammograms typically have aspect ratio > 1.1 (not square)
+        if aspect_ratio < 1.05:
+            return False, "Image appears to be square-shaped. Mammograms typically have a distinct height-to-width ratio."
+        
+        # Convert to grayscale for analysis
+        if image.mode != 'L':
+            image = image.convert('L')
+        
+        # Convert image to numpy array for analysis
+        img_array = np.array(image)
+        
+        # Calculate image statistics
+        mean_intensity = np.mean(img_array)
+        std_intensity = np.std(img_array)
+        
+        # Mammograms typically have moderate to high intensity variation
+        # (grayscale variations are important for detecting lesions)
+        if std_intensity < 10:
+            return False, "Image lacks sufficient grayscale variation. Please upload a mammogram image with visible tissue detail."
+        
+        # Check for typical mammogram intensity range
+        # Mammograms are usually captured in a specific intensity range
+        if mean_intensity < 30 or mean_intensity > 220:
+            return False, "Image intensity levels are outside typical mammogram range. Please ensure the image is a properly captured mammogram."
+        
+        # Calculate edge detection to check for tissue patterns
+        from scipy import ndimage
+        
+        # Simple edge detection using Sobel operator
+        edges = ndimage.sobel(img_array)
+        edge_strength = np.mean(edges)
+        
+        # Mammograms have recognizable anatomical patterns (edges)
+        if edge_strength < 5:
+            return False, "Image does not show typical mammogram patterns. Please upload a valid mammogram."
+        
+        return True, "Mammogram validation passed."
+        
+    except Exception as e:
+        return False, f"Error analyzing image: {str(e)}"
+
+
+def validate_medical_image(report):
+    """
+    Comprehensive validation for medical images before processing.
+    Returns (is_valid, error_message)
+    """
+    try:
+        # Open the image file
+        image = Image.open(report.file.path)
+
+        # Check if image can be opened without errors (corruption check)
+        image.verify()  # This will raise an exception if the image is corrupted
+
+        # Re-open the image after verify() closes it
+        image = Image.open(report.file.path)
+
+        # Check minimum dimensions (224x224 for model compatibility)
+        width, height = image.size
+        min_dimension = 224
+        if width < min_dimension or height < min_dimension:
+            return False, f"Image dimensions too small. Minimum required: {min_dimension}x{min_dimension} pixels. Current: {width}x{height} pixels."
+
+        # Check if image can be converted to grayscale (medical imaging requirement)
+        try:
+            grayscale_image = image.convert('L')
+            # Verify the conversion worked by checking if we can get pixel data
+            grayscale_image.getpixel((0, 0))
+        except Exception as e:
+            return False, f"Image cannot be processed as grayscale medical image: {str(e)}"
+
+        # Check file size (additional validation)
+        file_size = report.file.size
+        max_size = 50 * 1024 * 1024  # 50MB limit for medical images
+        if file_size > max_size:
+            return False, f"Image file too large. Maximum allowed: 50MB. Current: {file_size / (1024*1024):.1f}MB."
+
+        # Additional format validation
+        allowed_formats = ['JPEG', 'PNG', 'TIFF', 'BMP']
+        if image.format not in allowed_formats:
+            return False, f"Unsupported image format. Allowed formats: {', '.join(allowed_formats)}. Current: {image.format}"
+
+        # Validate that the image is actually a mammogram
+        is_mammo, mammo_message = is_mammogram_image(report.file.path)
+        if not is_mammo:
+            return False, f"Image does not appear to be a mammogram. {mammo_message}"
+
+        return True, "Image validation passed."
+
+    except Exception as e:
+        return False, f"Image validation failed: {str(e)}"
+
+
 def create_prediction_for_report(report):
     """
     Create a prediction for the given medical report.
     """
     # Validate the image first
-   
-    
+    is_valid, error_message = validate_medical_image(report)
+    if not is_valid:
+        # Create error prediction
+        prediction = Prediction.objects.create(
+            report=report,
+            result='error',
+            confidence=0.00,
+            findings=error_message
+        )
+        return prediction
 
     # Process the image if validation passed
     prediction_data = process_medical_image(report)
@@ -304,14 +425,17 @@ from reportlab.pdfgen import canvas
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import getSampleStyleSheet
 from django.shortcuts import get_object_or_404
+from .models import MedicalReport, Prediction
+from django.conf import settings
+
 
 @staff_member_required
 def download_report_pdf(request, report_id):
-    """Download individual medical report as PDF"""
+    """Download individual medical report as PDF with mammogram image"""
     report = get_object_or_404(MedicalReport, pk=report_id)
 
     response = HttpResponse(content_type='application/pdf')
-    response['Content-Disposition'] = f'attachment; filename="report_{report.id}.pdf"'
+    response['Content-Disposition'] = f'attachment; filename="report.pdf"'
 
     buffer = BytesIO()
     p = canvas.Canvas(buffer, pagesize=letter)
@@ -343,6 +467,29 @@ def download_report_pdf(request, report_id):
         p.drawString(50, y_position, f"Notes: {report.notes}")
         y_position -= 15
 
+    # Add mammogram image if available
+    if report.file:
+        try:
+            import os
+            from django.conf import settings
+            image_path = os.path.join(settings.MEDIA_ROOT, str(report.file))
+            if os.path.exists(image_path):
+                y_position -= 20
+                p.setFont("Helvetica-Bold", 12)
+                p.drawString(50, y_position, "Mammogram Image:")
+                y_position -= 15
+                
+                # Draw image (scale to fit page width)
+                img_width = 300
+                img_height = 300
+                img_x = 50
+                img_y = y_position - img_height
+                
+                p.drawImage(image_path, img_x, img_y, width=img_width, height=img_height)
+                y_position = img_y - 20
+        except Exception as e:
+            print(f"Error embedding image in PDF: {e}")
+
     # Add prediction details if available
     try:
         prediction = report.prediction
@@ -368,9 +515,186 @@ def download_report_pdf(request, report_id):
     response.write(pdf)
     return response
 
-@staff_member_required
+@login_required
+def download_report_pdf_user(request, report_id):
+    """Download individual medical report as PDF for regular users with mammogram"""
+    report = get_object_or_404(MedicalReport, pk=report_id, user=request.user)
+
+    response = HttpResponse(content_type='application/pdf')
+    response['Content-Disposition'] = f'attachment; filename="report_{report.id}.pdf"'
+
+    buffer = BytesIO()
+    p = canvas.Canvas(buffer, pagesize=letter)
+    width, height = letter
+
+    y_position = height - 50
+
+    # Title
+    p.setFont("Helvetica-Bold", 16)
+    p.drawString(50, y_position, "Medical Report Details")
+    y_position -= 40
+
+    # Report details
+    p.setFont("Helvetica-Bold", 12)
+    p.drawString(50, y_position, f"Report: {report.report_name or f'Report {report.id}'}")
+    y_position -= 20
+
+    p.setFont("Helvetica", 10)
+    p.drawString(50, y_position, f"User: {report.user.username}")
+    y_position -= 15
+    if report.patient_id:
+        p.drawString(50, y_position, f"Patient ID: {report.patient_id}")
+        y_position -= 15
+    p.drawString(50, y_position, f"Report Type: {report.report_type}")
+    y_position -= 15
+    p.drawString(50, y_position, f"Uploaded: {report.uploaded_at.strftime('%Y-%m-%d %H:%M:%S')}")
+    y_position -= 15
+
+    if report.notes:
+        p.drawString(50, y_position, f"Notes: {report.notes}")
+        y_position -= 15
+
+    # Add mammogram image if available
+    if report.file:
+        try:
+            import os
+            from django.conf import settings
+            image_path = os.path.join(settings.MEDIA_ROOT, str(report.file))
+            if os.path.exists(image_path):
+                y_position -= 20
+                p.setFont("Helvetica-Bold", 12)
+                p.drawString(50, y_position, "Mammogram Image:")
+                y_position -= 15
+                
+                # Draw image (scale to fit page width)
+                img_width = 300
+                img_height = 300
+                img_x = 50
+                img_y = y_position - img_height
+                
+                p.drawImage(image_path, img_x, img_y, width=img_width, height=img_height)
+                y_position = img_y - 20
+        except Exception as e:
+            print(f"Error embedding image in PDF: {e}")
+
+    # Add prediction details if available
+    try:
+        prediction = report.prediction
+        y_position -= 20
+        p.setFont("Helvetica-Bold", 12)
+        p.drawString(50, y_position, "Prediction Results:")
+        y_position -= 20
+
+        p.setFont("Helvetica", 10)
+        p.drawString(50, y_position, f"Result: {prediction.result.title()}")
+        y_position -= 15
+        p.drawString(50, y_position, f"Confidence: {prediction.confidence}%")
+        y_position -= 15
+        p.drawString(50, y_position, f"Findings: {prediction.findings}")
+        y_position -= 15
+        p.drawString(50, y_position, f"Created: {prediction.created_at.strftime('%Y-%m-%d %H:%M:%S')}")
+    except Prediction.DoesNotExist:
+        pass
+
+    p.save()
+    pdf = buffer.getvalue()
+    buffer.close()
+    response.write(pdf)
+    return response
+
+@login_required
 def download_prediction_pdf(request, prediction_id):
-    """Download individual prediction as PDF"""
+    """Download individual prediction as PDF for regular users with heatmap"""
+    prediction = get_object_or_404(Prediction, pk=prediction_id, report__user=request.user)
+
+    response = HttpResponse(content_type='application/pdf')
+    response['Content-Disposition'] = f'attachment; filename="prediction_{prediction.id}.pdf"'
+
+    buffer = BytesIO()
+    p = canvas.Canvas(buffer, pagesize=letter)
+    width, height = letter
+
+    y_position = height - 50
+
+    # Title
+    p.setFont("Helvetica-Bold", 16)
+    p.drawString(50, y_position, "Prediction Report")
+    y_position -= 40
+
+    # Prediction details
+    p.setFont("Helvetica-Bold", 12)
+    p.drawString(50, y_position, f"Report: {prediction.report.report_name or f'Report {prediction.report.id}'}")
+    y_position -= 20
+
+    p.setFont("Helvetica", 10)
+    p.drawString(50, y_position, f"User: {prediction.report.user.username}")
+    y_position -= 15
+    if prediction.report.patient_id:
+        p.drawString(50, y_position, f"Patient ID: {prediction.report.patient_id}")
+        y_position -= 15
+    p.drawString(50, y_position, f"Result: {prediction.result.title()}")
+    y_position -= 15
+    p.drawString(50, y_position, f"Confidence: {prediction.confidence}%")
+    y_position -= 15
+    p.drawString(50, y_position, f"Created: {prediction.created_at.strftime('%Y-%m-%d %H:%M:%S')}")
+    y_position -= 20
+
+    # Findings
+    p.setFont("Helvetica-Bold", 12)
+    p.drawString(50, y_position, "Findings:")
+    y_position -= 20
+
+    p.setFont("Helvetica", 10)
+    # Split findings into lines if too long
+    findings_lines = prediction.findings.split('\n')
+    for line in findings_lines:
+        if y_position < 100:
+            p.showPage()
+            y_position = height - 50
+        p.drawString(50, y_position, line)
+        y_position -= 15
+
+    # Add heatmap/grad-cam image if available
+    if prediction.report.grad_cam_image:
+        try:
+            import os
+            from django.conf import settings
+            heatmap_path = os.path.join(settings.MEDIA_ROOT, str(prediction.report.grad_cam_image))
+            if os.path.exists(heatmap_path):
+                # New page for image
+                p.showPage()
+                y_position = height - 50
+                
+                p.setFont("Helvetica-Bold", 14)
+                p.drawString(50, y_position, "Grad-CAM Heatmap Visualization")
+                y_position -= 30
+                
+                p.setFont("Helvetica", 10)
+                p.drawString(50, y_position, "Areas highlighted in warm colors (red/yellow) indicate regions where the AI model focused during prediction.")
+                y_position -= 15
+                
+                # Draw heatmap image
+                img_width = 400
+                img_height = 400
+                img_x = 50
+                img_y = y_position - img_height
+                
+                p.drawImage(heatmap_path, img_x, img_y, width=img_width, height=img_height)
+        except Exception as e:
+            print(f"Error embedding heatmap in PDF: {e}")
+
+    p.save()
+    pdf = buffer.getvalue()
+    buffer.close()
+    response.write(pdf)
+    return response
+    buffer.close()
+    response.write(pdf)
+    return response
+
+@staff_member_required
+def download_prediction_pdf_admin(request, prediction_id):
+    """Download individual prediction as PDF for admin users"""
     prediction = get_object_or_404(Prediction, pk=prediction_id)
 
     response = HttpResponse(content_type='application/pdf')
@@ -416,6 +740,43 @@ def download_prediction_pdf(request, prediction_id):
             y_position = height - 50
         p.drawString(50, y_position, line)
         y_position -= 15
+
+    # Add Grad-CAM heatmap visualization on new page if available
+    if prediction.report.grad_cam_image:
+        try:
+            import os
+            from django.conf import settings
+            
+            p.showPage()
+            y_position = height - 50
+
+            # Grad-CAM section title
+            p.setFont("Helvetica-Bold", 14)
+            p.drawString(50, y_position, "Grad-CAM Visualization")
+            y_position -= 30
+
+            # Explanation text
+            p.setFont("Helvetica", 10)
+            explanation_lines = [
+                "Grad-CAM (Gradient-weighted Class Activation Mapping) highlights",
+                "the regions of the mammogram image that were most influential in",
+                "the model's prediction. Warmer colors indicate higher activation."
+            ]
+            for line in explanation_lines:
+                p.drawString(50, y_position, line)
+                y_position -= 15
+
+            y_position -= 10
+
+            # Add the heatmap image
+            image_path = os.path.join(settings.MEDIA_ROOT, str(prediction.report.grad_cam_image))
+            if os.path.exists(image_path):
+                img_width, img_height = 400, 400
+                img_x = (width - img_width) / 2  # Center the image
+                img_y = y_position - img_height
+                p.drawImage(image_path, img_x, img_y, width=img_width, height=img_height)
+        except Exception as e:
+            print(f"Error adding Grad-CAM visualization: {e}")
 
     p.save()
     pdf = buffer.getvalue()
@@ -472,3 +833,40 @@ def predict_image(request):
         })
 
     return render(request, 'upload.html')
+
+
+def article_list(request):
+    """List published informational articles with search and pagination."""
+    query = request.GET.get('q', '').strip()
+    articles_qs = Article.objects.filter(is_published=True)
+    if query:
+        from django.db.models import Q
+        articles_qs = articles_qs.filter(Q(title__icontains=query) | Q(content__icontains=query))
+
+    articles_qs = articles_qs.order_by('-created_at')
+
+    # Pagination
+    from django.core.paginator import Paginator, EmptyPage, PageNotAnInteger
+    page = request.GET.get('page', 1)
+    paginator = Paginator(articles_qs, 10)  # 10 articles per page
+    try:
+        articles = paginator.page(page)
+    except PageNotAnInteger:
+        articles = paginator.page(1)
+    except EmptyPage:
+        articles = paginator.page(paginator.num_pages)
+
+    context = {
+        'articles': articles,
+        'page_obj': articles,
+        'paginator': paginator,
+        'query': query,
+    }
+    return render(request, 'users/information_list.html', context)
+
+
+def article_detail(request, slug):
+    article = get_object_or_404(Article, slug=slug, is_published=True)
+    return render(request, 'users/information_detail.html', {'article': article})
+
+
