@@ -1,9 +1,19 @@
+from io import BytesIO
+from reportlab.lib.pagesizes import letter
+from reportlab.pdfgen import canvas
 from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import User
 from django.contrib import messages
 from django.core.mail import send_mail
+from django.http import HttpResponse, HttpResponseRedirect
+from django.urls import reverse
+from django.contrib.admin.views.decorators import staff_member_required
+from django.utils.dateparse import parse_date
+from django.db.models import Count
+from matplotlib import cm
+import numpy as np
 from .models import EmailOTP, UserLoginRecord, Profile
 from core.models import MedicalReport, Prediction
 from core.views import create_prediction_for_report
@@ -13,6 +23,7 @@ from django.contrib.auth.views import PasswordResetView, PasswordResetConfirmVie
 
 @login_required
 def upload_report(request):
+    print("Upload report view called")
     if request.method == 'POST':
         report_file = request.FILES.get('report_file')
         report_type = request.POST.get('report_type')
@@ -22,6 +33,7 @@ def upload_report(request):
 
         # Validate file presence
         if not report_file:
+            print("No file selected")
             messages.error(request, 'Please select a file to upload.')
             return redirect('upload_report')
 
@@ -29,15 +41,18 @@ def upload_report(request):
         allowed_extensions = ['.pdf', '.jpg', '.jpeg', '.png']
         file_extension = '.' + report_file.name.split('.')[-1].lower()
         if file_extension not in allowed_extensions:
+            print(f"Invalid extension: {file_extension}")
             messages.error(request, 'Invalid file type. Only PDF, JPG, PNG files are allowed.')
             return redirect('upload_report')
 
         # Validate file size (10MB limit)
         max_size = 10 * 1024 * 1024  # 10MB in bytes
         if report_file.size > max_size:
+            print(f"File too large: {report_file.size}")
             messages.error(request, 'File size too large. Maximum size is 10MB.')
             return redirect('upload_report')
 
+        print("Creating medical report")
         try:
             # Create MedicalReport instance
             medical_report = MedicalReport.objects.create(
@@ -48,9 +63,11 @@ def upload_report(request):
                 report_name=report_name if report_name else None,
                 patient_id=patient_id if patient_id else None
             )
+            print(f"MedicalReport created: {medical_report.id}")
 
             # Create prediction for the report
             prediction = create_prediction_for_report(medical_report)
+            print(f"Prediction created: {prediction.id}")
 
             # Check prediction result
             if prediction.result == 'error':
@@ -70,6 +87,7 @@ def upload_report(request):
             return redirect('view_predictions')
 
         except Exception as e:
+            print(f"Exception during upload: {str(e)}")
             messages.error(request, f'Error uploading report: {str(e)}')
             return redirect('upload_report')
 
@@ -314,7 +332,7 @@ def user_login(request):
                 EmailOTP.objects.create(user=user, otp_code=otp_code)
                 send_mail(
                     'Your Login OTP',
-                    f'Your OTP code is {otp_code}',
+                    f'Your OTP code is {otp_code}\nThis OTP is valid for 10 minutes.\nIf you did not request this, please ignore this email.',
                     'no-reply@cancermamo.com',
                     [user.email],
                     fail_silently=False,
@@ -331,7 +349,25 @@ def user_login(request):
 
 @login_required
 def dashboard(request):
-    return render(request, 'users/dashboard.html')
+    """Dashboard view showing user's prediction statistics."""
+    # Get user's reports and predictions
+    user_reports = MedicalReport.objects.filter(user=request.user)
+    user_predictions = Prediction.objects.filter(report__user=request.user)
+    
+    # Calculate statistics
+    total_scans = user_reports.count()
+    high_risk_count = user_predictions.filter(result='high').count()
+    medium_risk_count = user_predictions.filter(result='medium').count()
+    low_risk_count = user_predictions.filter(result='low').count()
+    
+    context = {
+        'total_scans': total_scans,
+        'high_risk_count': high_risk_count,
+        'medium_risk_count': medium_risk_count,
+        'low_risk_count': low_risk_count,
+        'recent_reports': user_reports.order_by('-uploaded_at')[:5],
+    }
+    return render(request, 'users/dashboard.html', context)
 
 def user_logout(request):
     logout(request)
@@ -466,7 +502,7 @@ def verify_otp(request):
                 # Send registration confirmation email
                 send_mail(
                     'Good News: Registration Successful',
-                    'Dear, You have successfully registered at CancerMamo.',
+                    f'Dear{registration_first_name}, You have successfully registered at CancerMamo.',
                     'no-reply@cancermamo.com',
                     [registration_email],
                     fail_silently=True,
@@ -479,27 +515,11 @@ def verify_otp(request):
             return redirect('register')
     return render(request, 'users/verify_otp.html')
 
-from django.contrib.admin.views.decorators import staff_member_required
-from django.contrib.auth.models import User
-from django.utils.dateparse import parse_date
-from django.db.models import Count
-from django.http import HttpResponseRedirect
-from django.urls import reverse
-
 def about(request):
     return render(request, 'users/about.html')
 
 
 #Admin user management view
-from django.contrib.admin.views.decorators import staff_member_required
-from django.contrib.auth.models import User
-from django.utils.dateparse import parse_date
-from django.db.models import Count
-from django.http import HttpResponseRedirect
-from django.urls import reverse
-from django.contrib import messages
-from django.shortcuts import render
-from .models import UserLoginRecord
 
 @staff_member_required
 def admin_user_management(request):
@@ -670,3 +690,122 @@ register = template.Library()
 def sum_field(queryset, field_name):
     """Sum a specific field from a queryset of dictionaries"""
     return sum(int(item[field_name]) for item in queryset if field_name in item)
+
+@staff_member_required
+def download_report_pdf(request, report_id):
+    """Download individual medical report as PDF"""
+    report = get_object_or_404(MedicalReport, pk=report_id)
+
+    response = HttpResponse(content_type='application/pdf')
+    response['Content-Disposition'] = f'attachment; filename="report.pdf"'
+
+    buffer = BytesIO()
+    p = canvas.Canvas(buffer, pagesize=letter)
+    width, height = letter
+
+    y_position = height - 50
+
+    # Title
+    p.setFont("Helvetica-Bold", 16)
+    p.drawString(50, y_position, "Medical Report Details")
+    y_position -= 40
+
+    # Report details
+    p.setFont("Helvetica-Bold", 12)
+    p.drawString(50, y_position, f"Report: {report.report_name or f'Report {report.id}'}")
+    y_position -= 20
+
+    p.setFont("Helvetica", 10)
+    p.drawString(50, y_position, f"User: {report.user.username}")
+    y_position -= 15
+    p.drawString(50, y_position, f"Patient ID: {report.patient_id or 'N/A'}")
+    y_position -= 15
+    p.drawString(50, y_position, f"Report Type: {report.report_type}")
+    y_position -= 15
+    p.drawString(50, y_position, f"Uploaded: {report.uploaded_at.strftime('%Y-%m-%d %H:%M:%S')}")
+    y_position -= 15
+
+    if report.notes:
+        p.drawString(50, y_position, f"Notes: {report.notes}")
+        y_position -= 15
+
+    # Add prediction details if available
+    try:
+        prediction = report.prediction
+        y_position -= 20
+        p.setFont("Helvetica-Bold", 12)
+        p.drawString(50, y_position, "Prediction Results:")
+        y_position -= 20
+
+        p.setFont("Helvetica", 10)
+        p.drawString(50, y_position, f"Result: {prediction.result}")
+        y_position -= 15
+        p.drawString(50, y_position, f"Confidence: {prediction.confidence}%")
+        y_position -= 15
+        p.drawString(50, y_position, f"Findings: {prediction.findings}")
+        y_position -= 15
+        p.drawString(50, y_position, f"Created: {prediction.created_at.strftime('%Y-%m-%d %H:%M:%S')}")
+    except Prediction.DoesNotExist:
+        pass
+
+    p.save()
+    pdf = buffer.getvalue()
+    buffer.close()
+    response.write(pdf)
+    return response
+
+@staff_member_required
+def download_prediction_pdf(request, prediction_id):
+    """Download individual prediction as PDF"""
+    prediction = get_object_or_404(Prediction, pk=prediction_id)
+
+    response = HttpResponse(content_type='application/pdf')
+    response['Content-Disposition'] = f'attachment; filename="prediction_{prediction.id}.pdf"'
+
+    buffer = BytesIO()
+    p = canvas.Canvas(buffer, pagesize=letter)
+    width, height = letter
+
+    y_position = height - 50
+
+    # Title
+    p.setFont("Helvetica-Bold", 16)
+    p.drawString(50, y_position, "Prediction Report")
+    y_position -= 40
+
+    # Prediction details
+    p.setFont("Helvetica-Bold", 12)
+    p.drawString(50, y_position, f"Report: {prediction.report.report_name or f'Report {prediction.report.id}'}")
+    y_position -= 20
+
+    p.setFont("Helvetica", 10)
+    p.drawString(50, y_position, f"User: {prediction.report.user.username}")
+    y_position -= 15
+    p.drawString(50, y_position, f"Result: {prediction.result}")
+    y_position -= 15
+    p.drawString(50, y_position, f"Confidence: {prediction.confidence}%")
+    y_position -= 15
+    p.drawString(50, y_position, f"Created: {prediction.created_at.strftime('%Y-%m-%d %H:%M:%S')}")
+    y_position -= 20
+
+    # Findings
+    p.setFont("Helvetica-Bold", 12)
+    p.drawString(50, y_position, "Findings:")
+    y_position -= 20
+
+    p.setFont("Helvetica", 10)
+    # Split findings into lines if too long
+    findings_lines = prediction.findings.split('\n')
+    for line in findings_lines:
+        if y_position < 100:
+            p.showPage()
+            y_position = height - 50
+        p.drawString(50, y_position, line)
+        y_position -= 15
+
+    p.save()
+    pdf = buffer.getvalue()
+    buffer.close()
+    response.write(pdf)
+    return response
+
