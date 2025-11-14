@@ -1,7 +1,9 @@
-from django.urls import path
+from django.urls import include, path
 from . import views
 from django.contrib.auth import views as auth_views
 from core import views as core_views
+from django.urls import path
+from core import models as core_models
 
 urlpatterns = [
     path('login/', views.user_login, name='login'),
@@ -19,6 +21,16 @@ urlpatterns = [
     path('about/', views.about, name='about'),
     path('admin/user-management/', views.admin_user_management, name='admin_user_management'),
     path('contact/', views.contact_view, name='contact'),
+    path('admin/download/report/<int:report_id>/pdf/', core_views.download_report_pdf, name='admin_download_report_pdf'),
+    path('download/report/<int:report_id>/pdf/', core_views.download_report_pdf_user, name='download_report_pdf'),
+    path('admin/download/prediction/<int:prediction_id>/pdf/', core_views.download_prediction_pdf_admin, name='admin_download_prediction_pdf'),
+    path('download/prediction/<int:prediction_id>/pdf/', core_views.download_prediction_pdf, name='download_prediction_pdf'),
+    path('information/', core_views.article_list, name='information'),
+    path('information/<slug:slug>/', core_views.article_detail, name='information_detail'),
+    
+
+
+
 
     # Password reset URLs
     path('login/reset_password/', views.CustomPasswordResetView.as_view(), name='password_reset'),

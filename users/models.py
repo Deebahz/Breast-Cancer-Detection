@@ -7,6 +7,7 @@ from django.utils import timezone
 from django.dispatch import receiver
 from django.contrib.auth.signals import user_logged_in
 
+
 class EmailOTP(models.Model):
     user = models.ForeignKey(User, on_delete=models.CASCADE)
     otp_code = models.CharField(max_length=6)

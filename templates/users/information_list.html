@@ -36,11 +36,11 @@
             {% endif %}
 
             {% for num in paginator.page_range %}
-                {% ifequal num page_obj.number %}
+                {% if num == page_obj.number %}
                     <li class="page-item active"><span class="page-link">{{ num }}</span></li>
                 {% else %}
                     <li class="page-item"><a class="page-link" href="?q={{ query }}&page={{ num }}">{{ num }}</a></li>
-                {% endifequal %}
+                {% endif %}
             {% endfor %}
 
             {% if page_obj.has_next %}

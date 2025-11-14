@@ -125,6 +125,14 @@
                         {% if prediction.report.notes %}
                         <p><strong>Additional Notes:</strong> {{ prediction.report.notes }}</p>
                         {% endif %}
+                        <div class="mt-3">
+                            <a href="{% url 'download_prediction_pdf' prediction.id %}" class="btn btn-outline-secondary me-2" target="_blank">
+                                <i class="fas fa-download"></i> Download Prediction PDF
+                            </a>
+                            <a href="{% url 'download_report_pdf' prediction.report.id %}" class="btn btn-outline-secondary" target="_blank">
+                                <i class="fas fa-file-pdf"></i> Download Report PDF
+                            </a>
+                        </div>
                     </div>
                 </div>
                 {% else %}

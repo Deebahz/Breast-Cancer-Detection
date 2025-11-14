@@ -178,7 +178,12 @@
                                     <span class="badge {% if prediction.result == 'high' %}bg-danger{% elif prediction.result == 'medium' %}bg-warning{% else %}bg-success{% endif %} align-self-start">
                                         {{ prediction.result|title }} Risk
                                     </span>
-                                    <a href="{% url 'interpretation_detail' prediction.id %}" class="btn btn-sm btn-outline-primary">View Details</a>
+                                    <div class="d-flex gap-2">
+                                        <a href="{% url 'interpretation_detail' prediction.id %}" class="btn btn-sm btn-outline-primary">View Details</a>
+                                        <a href="{% url 'download_prediction_pdf' prediction.id %}" class="btn btn-sm btn-outline-secondary" target="_blank">
+                                            <i class="fas fa-download"></i> Download PDF
+                                        </a>
+                                    </div>
                                 </div>
                             </div>
                         </div>
