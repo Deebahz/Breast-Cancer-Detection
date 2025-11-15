@@ -12,6 +12,8 @@ urlpatterns = [
     path('landingpage/', views.landing_page, name='landingpage'),
     path('register/', views.user_register, name='register'),  # Added registration path
     path('verify_otp/', views.verify_otp, name='verify_otp'),
+    path('email_verification_pending/', views.email_verification_pending, name='email_verification_pending'),
+    path('verify_email/<str:token>/', views.verify_email, name='verify_email'),
     path('', views.landing_page, name='home'),
     path('upload_report/', views.upload_report, name='upload_report'),
     path('view_predictions/', views.view_predictions, name='view_predictions'),
@@ -27,6 +29,8 @@ urlpatterns = [
     path('download/prediction/<int:prediction_id>/pdf/', core_views.download_prediction_pdf, name='download_prediction_pdf'),
     path('information/', core_views.article_list, name='information'),
     path('information/<slug:slug>/', core_views.article_detail, name='information_detail'),
+    path('export/reports/csv/', views.export_reports_csv, name='export_reports_csv'),
+    path('export/predictions/csv/', views.export_predictions_csv, name='export_predictions_csv'),
     
 
 

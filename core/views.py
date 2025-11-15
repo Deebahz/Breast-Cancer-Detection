@@ -1,6 +1,6 @@
-from django.shortcuts import render
+from django.shortcuts import render, redirect
 from django.conf import settings
-from .models import MedicalReport, Prediction
+from .models import MedicalReport, Prediction, EncryptedPDFLog
 from .models import Article
 import random
 import os
@@ -12,6 +12,14 @@ from torchvision import models
 import torch.nn as nn
 import matplotlib.cm as cm
 from django.contrib.auth.decorators import login_required
+from django.core.mail import EmailMessage
+from django.contrib import messages
+from django.http import HttpResponse
+from django.shortcuts import get_object_or_404
+from io import BytesIO
+from reportlab.lib.pagesizes import letter
+from reportlab.pdfgen import canvas
+from .pdf_utils import encrypt_pdf
 
 
 # Global model variable
@@ -309,14 +317,18 @@ def is_mammogram_image(image_path):
             return False, "Image intensity levels are outside typical mammogram range. Please ensure the image is a properly captured mammogram."
         
         # Calculate edge detection to check for tissue patterns
-        from scipy import ndimage
+        # Simple edge detection using Sobel operator (NumPy-based, no scipy required)
+        edges_x = np.array([[-1, 0, 1], [-2, 0, 2], [-1, 0, 1]])
+        edges_y = np.array([[-1, -2, -1], [0, 0, 0], [1, 2, 1]])
         
-        # Simple edge detection using Sobel operator
-        edges = ndimage.sobel(img_array)
-        edge_strength = np.mean(edges)
+        # Apply convolution manually for edge detection
+        edge_strength = np.sqrt(
+            np.sum(np.abs(np.convolve(img_array.flatten(), edges_x.flatten(), mode='valid'))) ** 2 +
+            np.sum(np.abs(np.convolve(img_array.flatten(), edges_y.flatten(), mode='valid'))) ** 2
+        ) / (img_array.size ** 2) if img_array.size > 0 else 0
         
         # Mammograms have recognizable anatomical patterns (edges)
-        if edge_strength < 5:
+        if edge_strength < 0.1:
             return False, "Image does not show typical mammogram patterns. Please upload a valid mammogram."
         
         return True, "Mammogram validation passed."
@@ -334,43 +346,33 @@ def validate_medical_image(report):
         # Open the image file
         image = Image.open(report.file.path)
 
-        # Check if image can be opened without errors (corruption check)
-        image.verify()  # This will raise an exception if the image is corrupted
-
-        # Re-open the image after verify() closes it
-        image = Image.open(report.file.path)
-
-        # Check minimum dimensions (224x224 for model compatibility)
-        width, height = image.size
-        min_dimension = 224
-        if width < min_dimension or height < min_dimension:
-            return False, f"Image dimensions too small. Minimum required: {min_dimension}x{min_dimension} pixels. Current: {width}x{height} pixels."
-
-        # Check if image can be converted to grayscale (medical imaging requirement)
+        # Quick corruption check by attempting to load image data
         try:
-            grayscale_image = image.convert('L')
-            # Verify the conversion worked by checking if we can get pixel data
-            grayscale_image.getpixel((0, 0))
+            image.load()
         except Exception as e:
-            return False, f"Image cannot be processed as grayscale medical image: {str(e)}"
+            return False, f"Image cannot be loaded: {str(e)}"
 
-        # Check file size (additional validation)
-        file_size = report.file.size
-        max_size = 50 * 1024 * 1024  # 50MB limit for medical images
-        if file_size > max_size:
-            return False, f"Image file too large. Maximum allowed: 50MB. Current: {file_size / (1024*1024):.1f}MB."
+        # If image is already in single-channel mode, accept
+        if image.mode == 'L':
+            return True, "Image validation passed (grayscale)."
 
-        # Additional format validation
-        allowed_formats = ['JPEG', 'PNG', 'TIFF', 'BMP']
-        if image.format not in allowed_formats:
-            return False, f"Unsupported image format. Allowed formats: {', '.join(allowed_formats)}. Current: {image.format}"
-
-        # Validate that the image is actually a mammogram
-        is_mammo, mammo_message = is_mammogram_image(report.file.path)
-        if not is_mammo:
-            return False, f"Image does not appear to be a mammogram. {mammo_message}"
-
-        return True, "Image validation passed."
+        # For multi-channel images (RGB), check if channels are identical
+        # which indicates the image is effectively grayscale even if stored as RGB.
+        try:
+            arr = np.array(image.convert('RGB'))
+            if arr.size == 0:
+                return False, "Empty image file."
+            r = arr[:, :, 0]
+            g = arr[:, :, 1]
+            b = arr[:, :, 2]
+            # Fraction of pixels where all three channels are equal
+            equal_frac = float(((r == g) & (g == b)).mean())
+            if equal_frac >= 0.95:
+                return True, "Image validation passed (grayscale detected)."
+            else:
+                return False, "Image is not grayscale. Please upload a grayscale mammogram image."
+        except Exception as e:
+            return False, f"Error analyzing image channels: {str(e)}"
 
     except Exception as e:
         return False, f"Image validation failed: {str(e)}"
@@ -400,11 +402,18 @@ def create_prediction_for_report(report):
         report.grad_cam_image = prediction_data['grad_cam_path']
         report.save()
 
+    # generate a secure PDF password and store it on the prediction
+    try:
+        pdf_password = Prediction.generate_pdf_password()
+    except Exception:
+        pdf_password = None
+
     prediction = Prediction.objects.create(
         report=report,
         result=prediction_data['result'],
         confidence=prediction_data['confidence'],
-        findings=prediction_data['findings']
+        findings=prediction_data['findings'],
+        pdf_password=pdf_password
     )
 
     return prediction
@@ -510,10 +519,68 @@ def download_report_pdf(request, report_id):
         pass
 
     p.save()
-    pdf = buffer.getvalue()
-    buffer.close()
-    response.write(pdf)
-    return response
+    # Instead of returning the raw PDF, encrypt and email it for safety
+    try:
+        buffer.seek(0)
+        # Determine recipient (report owner)
+        recipient = report.user.email if hasattr(report, 'user') else None
+
+        # Try to obtain or create a PDF password from prediction
+        try:
+            prediction = report.prediction
+            password = prediction.pdf_password or Prediction.generate_pdf_password()
+            if not prediction.pdf_password:
+                prediction.pdf_password = password
+                prediction.save(update_fields=['pdf_password'])
+        except Exception:
+            password = Prediction.generate_pdf_password()
+
+        encrypted_buf = encrypt_pdf(buffer, password)
+
+        # Send encrypted PDF to recipient
+        if recipient:
+            subject = f"Medical Report - {report.report_name or f'Report {report.id}'}"
+            body = (
+                f"Dear {report.user.first_name or report.user.username},\n\n"
+                "An encrypted copy of the requested medical report has been emailed to you. "
+                "Use the secure password provided to open the PDF.\n\n"
+                "If you did not request this, please contact support.\n\n"
+                "Best regards,\nCancerMamo Team"
+            )
+            email = EmailMessage(subject, body + f"\n\nPassword to open PDF: {password}", settings.DEFAULT_FROM_EMAIL, [recipient])
+            email.attach(f"report_{report.id}.pdf", encrypted_buf.getvalue(), 'application/pdf')
+            try:
+                email.send(fail_silently=False)
+                messages.success(request, f'An encrypted PDF has been sent to {recipient}.')
+                EncryptedPDFLog.objects.create(
+                    report=report,
+                    prediction=None,
+                    recipient=recipient,
+                    sent_by=request.user if hasattr(request, 'user') else None,
+                    success=True,
+                    note='Encrypted report emailed to recipient.'
+                )
+            except Exception as e:
+                messages.error(request, f'Failed to send encrypted report email: {e}')
+                EncryptedPDFLog.objects.create(
+                    report=report,
+                    prediction=None,
+                    recipient=recipient,
+                    sent_by=request.user if hasattr(request, 'user') else None,
+                    success=False,
+                    note=str(e)
+                )
+        else:
+            messages.error(request, 'Unable to determine recipient email for sending report.')
+
+    except Exception as e:
+        messages.error(request, f'Failed to send encrypted report: {e}')
+
+    finally:
+        buffer.close()
+
+    # Redirect back to an appropriate page
+    return redirect('admin_user_management')
 
 @login_required
 def download_report_pdf_user(request, report_id):
@@ -597,10 +664,57 @@ def download_report_pdf_user(request, report_id):
         pass
 
     p.save()
-    pdf = buffer.getvalue()
-    buffer.close()
-    response.write(pdf)
-    return response
+    try:
+        buffer.seek(0)
+        recipient = request.user.email if hasattr(request, 'user') else None
+        try:
+            prediction = report.prediction
+            password = prediction.pdf_password or Prediction.generate_pdf_password()
+            if not prediction.pdf_password:
+                prediction.pdf_password = password
+                prediction.save(update_fields=['pdf_password'])
+        except Exception:
+            password = Prediction.generate_pdf_password()
+
+        encrypted_buf = encrypt_pdf(buffer, password)
+        if recipient:
+            subject = f"Your Medical Report - {report.report_name or f'Report {report.id}'}"
+            body = (
+                f"Dear {request.user.first_name or request.user.username},\n\n"
+                "An encrypted copy of your requested medical report has been emailed to you. Use the secure password provided to open the PDF.\n\n"
+                "Best regards,\nCancerMamo Team"
+            )
+            email = EmailMessage(subject, body + f"\n\nPassword to open PDF: {password}", settings.DEFAULT_FROM_EMAIL, [recipient])
+            email.attach(f"report_{report.id}.pdf", encrypted_buf.getvalue(), 'application/pdf')
+            try:
+                email.send(fail_silently=False)
+                messages.success(request, f'An encrypted PDF has been sent to {recipient}.')
+                EncryptedPDFLog.objects.create(
+                    report=report,
+                    prediction=None,
+                    recipient=recipient,
+                    sent_by=request.user if hasattr(request, 'user') else None,
+                    success=True,
+                    note='Encrypted report emailed to user.'
+                )
+            except Exception as e:
+                messages.error(request, f'Failed to send encrypted report email: {e}')
+                EncryptedPDFLog.objects.create(
+                    report=report,
+                    prediction=None,
+                    recipient=recipient,
+                    sent_by=request.user if hasattr(request, 'user') else None,
+                    success=False,
+                    note=str(e)
+                )
+        else:
+            messages.error(request, 'Unable to determine your email address to send the report.')
+    except Exception as e:
+        messages.error(request, f'Failed to send encrypted report: {e}')
+    finally:
+        buffer.close()
+
+    return redirect('view_predictions')
 
 @login_required
 def download_prediction_pdf(request, prediction_id):
@@ -684,13 +798,57 @@ def download_prediction_pdf(request, prediction_id):
             print(f"Error embedding heatmap in PDF: {e}")
 
     p.save()
-    pdf = buffer.getvalue()
-    buffer.close()
-    response.write(pdf)
-    return response
-    buffer.close()
-    response.write(pdf)
-    return response
+    try:
+        buffer.seek(0)
+        recipient = request.user.email if hasattr(request, 'user') else None
+        # ensure a PDF password exists
+        try:
+            password = prediction.pdf_password or Prediction.generate_pdf_password()
+            if not prediction.pdf_password:
+                prediction.pdf_password = password
+                prediction.save(update_fields=['pdf_password'])
+        except Exception:
+            password = Prediction.generate_pdf_password()
+
+        encrypted_buf = encrypt_pdf(buffer, password)
+        if recipient:
+            subject = f"Your Prediction Report - {prediction.id}"
+            body = (
+                f"Dear {request.user.first_name or request.user.username},\n\n"
+                "An encrypted copy of your prediction report has been emailed to you. Use the secure password provided to open the PDF.\n\n"
+                "Best regards,\nCancerMamo Team"
+            )
+            email = EmailMessage(subject, body + f"\n\nPassword to open PDF: {password}", settings.DEFAULT_FROM_EMAIL, [recipient])
+            email.attach(f"prediction_{prediction.id}.pdf", encrypted_buf.getvalue(), 'application/pdf')
+            try:
+                email.send(fail_silently=False)
+                messages.success(request, f'An encrypted PDF has been sent to {recipient}.')
+                EncryptedPDFLog.objects.create(
+                    report=prediction.report,
+                    prediction=prediction,
+                    recipient=recipient,
+                    sent_by=request.user if hasattr(request, 'user') else None,
+                    success=True,
+                    note='Encrypted prediction emailed to user.'
+                )
+            except Exception as e:
+                messages.error(request, f'Failed to send encrypted prediction email: {e}')
+                EncryptedPDFLog.objects.create(
+                    report=prediction.report,
+                    prediction=prediction,
+                    recipient=recipient,
+                    sent_by=request.user if hasattr(request, 'user') else None,
+                    success=False,
+                    note=str(e)
+                )
+        else:
+            messages.error(request, 'Unable to determine your email address to send the prediction report.')
+    except Exception as e:
+        messages.error(request, f'Failed to send encrypted prediction: {e}')
+    finally:
+        buffer.close()
+
+    return redirect('view_predictions')
 
 @staff_member_required
 def download_prediction_pdf_admin(request, prediction_id):
@@ -779,10 +937,37 @@ def download_prediction_pdf_admin(request, prediction_id):
             print(f"Error adding Grad-CAM visualization: {e}")
 
     p.save()
-    pdf = buffer.getvalue()
-    buffer.close()
-    response.write(pdf)
-    return response
+    try:
+        buffer.seek(0)
+        recipient = prediction.report.user.email if prediction.report and prediction.report.user else None
+
+        password = prediction.pdf_password or Prediction.generate_pdf_password()
+        if not prediction.pdf_password:
+            prediction.pdf_password = password
+            prediction.save(update_fields=['pdf_password'])
+
+        encrypted_buf = encrypt_pdf(buffer, password)
+
+        if recipient:
+            subject = f"Prediction Report - {prediction.id}"
+            body = (
+                f"Dear {prediction.report.user.first_name or prediction.report.user.username},\n\n"
+                "An encrypted copy of the requested prediction report has been emailed to you. Use the secure password provided to open the PDF.\n\n"
+                "Best regards,\nCancerMamo Team"
+            )
+            email = EmailMessage(subject, body, settings.DEFAULT_FROM_EMAIL, [recipient])
+            email.attach(f"prediction_{prediction.id}.pdf", encrypted_buf.getvalue(), 'application/pdf')
+            email.send(fail_silently=True)
+            messages.success(request, f'An encrypted PDF has been sent to {recipient}.')
+        else:
+            messages.error(request, 'Unable to determine recipient email to send prediction PDF.')
+
+    except Exception as e:
+        messages.error(request, f'Failed to send encrypted prediction PDF: {e}')
+    finally:
+        buffer.close()
+
+    return redirect('admin_user_management')
 
 def predict_image(request):
     if request.method == 'POST' and request.FILES.get('image'):

@@ -1,13 +1,9 @@
-# Admin User Management Page Fix
+# TODO: Fix PDF Download and Chart Issues
 
-## Issue
-Server error on admin-user-management page due to non-standard `mapattribute` template filter
-
-## Plan
-1. [x] Identify the issue - `mapattribute` filter not available in Django
-2. [ ] Replace `mapattribute` filter with standard Django template syntax
-3. [ ] Test the fix by accessing the admin user management page
-4. [ ] Verify no server errors occur
-
-## Files to Edit
-- templates/users/admin_user_management.html - Replace problematic template filters
+## Tasks
+- [x] Update detection/urls.py to match URL names used in admin.py
+- [x] Remove duplicate PDF download functions from users/views.py
+- [x] Verify chart data calculation in admin_user_management view
+- [ ] Test PDF downloads from admin panel
+- [ ] Test chart rendering in admin user management page
+- [ ] Add comprehensive medical upload checker for image validation (dimensions, validity, corruption, grayscale processing)

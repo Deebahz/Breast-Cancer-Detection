@@ -38,10 +38,12 @@
         <!-- Sidebar -->
         <div class="col-md-2 sidebar">
             <h5 class="mb-4">Medical Prediction</h5>
-            <a href="{% url 'dashboard' %}">Dashboard</a>
-            <a href="{% url 'upload_report' %}">Upload Report</a>
-            <a href="{% url 'view_predictions' %}">View Predictions</a>
-            <a href="{% url 'interpretation' %}">Interpretation</a>
+
+            <a href="{% url 'dashboard' %}" onclick="closeSidebar()">Dashboard</a>
+            <a href="{% url 'upload_report' %}" onclick="closeSidebar()">Upload Report</a>
+            <a href="{% url 'view_predictions' %}" onclick="closeSidebar()">View Predictions</a>
+            <a href="{% url 'interpretation' %}" onclick="closeSidebar()">Interpretation</a>
+            <a href="{% url 'information' %}" onclick="closeSidebar()">Information</a>
             <a href="{% url 'account_settings' %}" style="font-weight: bold; color: #0d6efd;">Account Settings</a>
             <a href="{% url 'logout' %}">Logout</a>
         </div>

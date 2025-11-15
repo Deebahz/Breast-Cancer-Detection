@@ -2,6 +2,8 @@ from django.db import models
 from django.contrib.auth.models import User
 from django.core.files.storage import default_storage
 import os
+import secrets
+import string
 from django.utils.text import slugify
 from django.utils import timezone
 
@@ -46,9 +48,16 @@ class Prediction(models.Model):
     confidence = models.DecimalField(max_digits=5, decimal_places=2, help_text="Confidence percentage (0-100)")
     findings = models.TextField()
     created_at = models.DateTimeField(auto_now_add=True)
+    pdf_password = models.CharField(max_length=255, null=True, blank=True, help_text="Encrypted password for secure PDF")
 
     def __str__(self):
         return f"Prediction for {self.report} - {self.result} ({self.confidence}%)"
+
+    @staticmethod
+    def generate_pdf_password():
+        """Generate a secure 12-character password for PDF encryption"""
+        chars = string.ascii_letters + string.digits + '!@#$%^&*'
+        return ''.join(secrets.choice(chars) for _ in range(12))
 
     @property
     def risk_color(self):
@@ -58,8 +67,6 @@ class Prediction(models.Model):
             return 'warning'
         else:
             return 'success'
-        
-        from django.db import models
 from django.contrib.auth.models import User
 
 class MedicalPrediction(models.Model):
@@ -78,7 +85,8 @@ class Article(models.Model):
     """Simple information/article model editable via Django admin."""
     title = models.CharField(max_length=255)
     slug = models.SlugField(max_length=255, unique=True, blank=True)
-    content = models.TextField()
+    content = models.TextField(blank=True, help_text="Write article content or leave blank if using external link")
+    article_link = models.URLField(blank=True, null=True, help_text="Paste URL to external article (optional - use instead of or with content)")
     is_published = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -100,4 +108,22 @@ class Article(models.Model):
                 counter += 1
             self.slug = slug
         super().save(*args, **kwargs)
+
+
+class EncryptedPDFLog(models.Model):
+    """Log record of encrypted PDFs sent by the system."""
+    report = models.ForeignKey(MedicalReport, on_delete=models.SET_NULL, null=True, blank=True)
+    prediction = models.ForeignKey(Prediction, on_delete=models.SET_NULL, null=True, blank=True)
+    recipient = models.EmailField(max_length=254)
+    sent_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='sent_pdfs')
+    sent_at = models.DateTimeField(auto_now_add=True)
+    success = models.BooleanField(default=False)
+    note = models.TextField(blank=True, null=True)
+
+    class Meta:
+        ordering = ['-sent_at']
+
+    def __str__(self):
+        obj = self.prediction or self.report
+        return f"EncryptedPDFLog to {self.recipient} for {obj} at {self.sent_at}"
 

@@ -115,6 +115,7 @@
             <a href="{% url 'upload_report' %}" onclick="closeSidebar()" style="font-weight: bold; color: #0d6efd;">Upload Report</a>
             <a href="{% url 'view_predictions' %}" onclick="closeSidebar()">View Predictions</a>
             <a href="{% url 'interpretation' %}" onclick="closeSidebar()">Interpretation</a>
+            <a href="{% url 'information' %}" onclick="closeSidebar()">Information</a>
             <a href="{% url 'account_settings' %}" onclick="closeSidebar()">Account Settings</a>
             <a href="{% url 'logout' %}" onclick="closeSidebar()">Logout</a>
         </div>
@@ -148,6 +149,8 @@
                     <div class="mb-3">
                         <label for="reportFile" class="form-label">Select Report File</label>
                         <input class="form-control" type="file" id="reportFile" name="report_file" accept=".pdf,.jpg,.jpeg,.png">
+                        <div id="fileValidationMessage" class="form-text text-danger mt-2" style="display:none;"></div>
+                        <div class="form-text text-muted mt-2">Note: For now upload grayscale mammogram images only. Color images will be rejected by client-side validation.</div>
                     </div>
                     <div class="mb-3">
                         <label for="reportType" class="form-label">Report Type</label>
@@ -251,6 +254,89 @@
         const files = e.dataTransfer.files;
         if (files.length) {
             document.getElementById('reportFile').files = files;
+        }
+    });
+
+    // Client-side grayscale validation
+    const reportFileInput = document.getElementById('reportFile');
+    const uploadBtn = document.getElementById('uploadBtn');
+    const fileValidationMessage = document.getElementById('fileValidationMessage');
+
+    function setValidationError(msg) {
+        fileValidationMessage.style.display = msg ? 'block' : 'none';
+        fileValidationMessage.textContent = msg || '';
+        uploadBtn.disabled = !!msg;
+    }
+
+    function isFileImage(file) {
+        return file && file.type && file.type.startsWith('image/');
+    }
+
+    reportFileInput.addEventListener('change', () => {
+        setValidationError('');
+        const file = reportFileInput.files && reportFileInput.files[0];
+        if (!file) return;
+
+        // If uploaded file is PDF, skip client-side image check (server will handle PDFs)
+        if (file.type === 'application/pdf') {
+            uploadBtn.disabled = false;
+            return;
+        }
+
+        if (!isFileImage(file)) {
+            setValidationError('Please select a valid image file (JPG/PNG) or a PDF.');
+            return;
+        }
+
+        const reader = new FileReader();
+        reader.onload = function(evt) {
+            const img = new Image();
+            img.onload = function() {
+                try {
+                    const canvas = document.createElement('canvas');
+                    canvas.width = img.width;
+                    canvas.height = img.height;
+                    const ctx = canvas.getContext('2d');
+                    ctx.drawImage(img, 0, 0);
+                    const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+                    let equalCount = 0;
+                    const total = Math.min(10000, canvas.width * canvas.height); // sample up to 10k pixels
+                    const step = Math.max(1, Math.floor((canvas.width * canvas.height) / total));
+                    let sampled = 0;
+                    for (let i = 0; i < imageData.length; i += 4 * step) {
+                        const r = imageData[i];
+                        const g = imageData[i+1];
+                        const b = imageData[i+2];
+                        if (r === g && g === b) equalCount++;
+                        sampled++;
+                    }
+                    const frac = equalCount / sampled;
+                    // Require high grayscale fraction (95%) to accept
+                    if (frac >= 0.95) {
+                        setValidationError('');
+                    } else {
+                        setValidationError('Image appears to be color. Please upload a grayscale mammogram image.');
+                    }
+                } catch (err) {
+                    setValidationError('Unable to validate image on client; please ensure it is grayscale.');
+                }
+            };
+            img.onerror = function() {
+                setValidationError('Unable to read the selected image file.');
+            };
+            img.src = evt.target.result;
+        };
+        reader.onerror = function() {
+            setValidationError('Error reading the file.');
+        };
+        reader.readAsDataURL(file);
+    });
+
+    // Prevent form submit while upload button disabled
+    const uploadForm = document.getElementById('uploadForm');
+    uploadForm.addEventListener('submit', function(e) {
+        if (uploadBtn.disabled) {
+            e.preventDefault();
         }
     });
 </script>

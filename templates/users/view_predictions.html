@@ -105,6 +105,7 @@
             <a href="{% url 'upload_report' %}" onclick="closeSidebar()">Upload Report</a>
             <a href="{% url 'view_predictions' %}" onclick="closeSidebar()" style="font-weight: bold; color: #0d6efd;">View Predictions</a>
             <a href="{% url 'interpretation' %}" onclick="closeSidebar()">Interpretation</a>
+            <a href="{% url 'information' %}" onclick="closeSidebar()">Information</a>
             <a href="{% url 'account_settings' %}" onclick="closeSidebar()">Account Settings</a>
             <a href="{% url 'logout' %}" onclick="closeSidebar()">Logout</a>
         </div>
@@ -181,7 +182,7 @@
                                     <div class="d-flex gap-2">
                                         <a href="{% url 'interpretation_detail' prediction.id %}" class="btn btn-sm btn-outline-primary">View Details</a>
                                         <a href="{% url 'download_prediction_pdf' prediction.id %}" class="btn btn-sm btn-outline-secondary" target="_blank">
-                                            <i class="fas fa-download"></i> Download PDF
+                                            <i class="fas fa-download"></i> Request Encrypted PDF (emailed)
                                         </a>
                                     </div>
                                 </div>

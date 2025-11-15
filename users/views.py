@@ -14,7 +14,7 @@ from django.utils.dateparse import parse_date
 from django.db.models import Count
 from matplotlib import cm
 import numpy as np
-from .models import EmailOTP, UserLoginRecord, Profile
+from .models import EmailOTP, UserLoginRecord, Profile, EmailVerification
 from core.models import MedicalReport, Prediction
 from core.views import create_prediction_for_report
 import datetime
@@ -366,6 +366,11 @@ def dashboard(request):
         'medium_risk_count': medium_risk_count,
         'low_risk_count': low_risk_count,
         'recent_reports': user_reports.order_by('-uploaded_at')[:5],
+        # Recent predictions for the logged-in user
+        'recent_predictions': user_predictions.select_related('report').order_by('-created_at')[:8],
+        # For user chart: malignant vs non-malignant
+        'user_malignant_count': user_predictions.filter(result='high').count(),
+        'user_non_malignant_count': user_predictions.exclude(result='high').count(),
     }
     return render(request, 'users/dashboard.html', context)
 
@@ -389,25 +394,67 @@ def user_register(request):
         if User.objects.filter(email=email).exists():
             return render(request, 'users/register.html', {'error': 'Email already exists'})
 
-        # Store registration data in session instead of creating user immediately
-        request.session['registration_first_name'] = first_name
-        request.session['registration_last_name'] = last_name
-        request.session['registration_username'] = username
-        request.session['registration_email'] = email
-        request.session['registration_password'] = password
+        try:
+            # Create inactive user (not active until email is verified)
+            user = User.objects.create_user(
+                username=username, 
+                password=password, 
+                email=email,
+                is_active=False  # User cannot login until email is verified
+            )
+            
+            # Create profile
+            Profile.objects.create(
+                user=user,
+                first_name=first_name,
+                last_name=last_name,
+                username=username
+            )
 
-        # Generate OTP and send email without user object
-        otp_code = EmailOTP.generate_otp()
-        request.session['registration_otp'] = otp_code
-        request.session['registration_otp_created_at'] = timezone.now().isoformat()
-        send_mail(
-            'Your Registration OTP',
-            f'Your OTP code is {otp_code}',
-            'no-reply@cancermamo.com',
-            [email],
-            fail_silently=False,
-        )
-        return redirect('verify_otp')
+            # Generate verification token
+            token = EmailVerification.generate_token()
+            expires_at = timezone.now() + timezone.timedelta(hours=24)  # Token valid for 24 hours
+            
+            EmailVerification.objects.create(
+                user=user,
+                token=token,
+                expires_at=expires_at,
+                is_verified=False
+            )
+
+            # Send verification email
+            verification_link = request.build_absolute_uri(reverse('verify_email', args=[token]))
+            email_subject = 'Verify Your CancerMamo Account'
+            email_message = f"""
+Dear {first_name},
+
+Thank you for registering with CancerMamo. Please verify your email address to activate your account.
+
+Click the link below to verify your email (valid for 24 hours):
+{verification_link}
+
+If you did not create this account, please ignore this email.
+
+Best regards,
+CancerMamo Team
+            """
+            
+            send_mail(
+                email_subject,
+                email_message,
+                'noreply@cancermamo.com',
+                [email],
+                fail_silently=False,
+            )
+            
+            # Show success message and redirect to confirmation page
+            messages.success(request, 'Registration successful! Please check your email to verify your account.')
+            return redirect('email_verification_pending')
+            
+        except Exception as e:
+            messages.error(request, f'Registration error: {str(e)}')
+            return render(request, 'users/register.html')
+    
     return render(request, 'users/register.html')
 
 def verify_otp(request):
@@ -483,7 +530,6 @@ def verify_otp(request):
                     is_verified=False
                 ).delete()
 
-                login(request, user)
                 # Clear registration session data
                 if 'registration_first_name' in request.session:
                     del request.session['registration_first_name']
@@ -499,21 +545,82 @@ def verify_otp(request):
                     del request.session['registration_otp']
                 if 'registration_otp_created_at' in request.session:
                     del request.session['registration_otp_created_at']
+                
                 # Send registration confirmation email
                 send_mail(
                     'Good News: Registration Successful',
-                    f'Dear{registration_first_name}, You have successfully registered at CancerMamo.',
+                    f'Dear {registration_first_name}, You have successfully registered at CancerMamo. Please log in to get started.',
                     'no-reply@cancermamo.com',
                     [registration_email],
                     fail_silently=True,
                 )
-                return redirect('dashboard')
+                
+                # Show success message and redirect to login
+                messages.success(request, f'Registration successful! Welcome {registration_first_name}. Please log in with your credentials.')
+                return redirect('login')
             else:
                 messages.error(request, 'Invalid OTP. Please try again.')
         else:
             messages.error(request, 'Session expired or invalid. Please try again.')
             return redirect('register')
     return render(request, 'users/verify_otp.html')
+
+def email_verification_pending(request):
+    """Show page informing user to verify their email"""
+    return render(request, 'users/email_verification_pending.html')
+
+def verify_email(request, token):
+    """Verify email with token from link"""
+    try:
+        email_verification = EmailVerification.objects.get(token=token)
+        
+        # Check if token is expired
+        if email_verification.is_expired():
+            messages.error(request, 'Verification link has expired. Please register again.')
+            return redirect('register')
+        
+        # Check if already verified
+        if email_verification.is_verified:
+            messages.info(request, 'This account has already been verified. Please log in.')
+            return redirect('login')
+        
+        # Mark as verified and activate user
+        user = email_verification.user
+        user.is_active = True
+        user.save()
+        
+        email_verification.is_verified = True
+        email_verification.save()
+        
+        # Send confirmation email
+        send_mail(
+            'Welcome to CancerMamo - Account Verified',
+            f"""
+Dear {user.first_name or user.username},
+
+Your email has been successfully verified! Your account is now active.
+
+You can now log in to CancerMamo with your credentials.
+
+Log in here: {request.build_absolute_uri(reverse('login'))}
+
+Best regards,
+CancerMamo Team
+            """,
+            'noreply@cancermamo.com',
+            [user.email],
+            fail_silently=True,
+        )
+        
+        messages.success(request, 'Email verified successfully! Your account is now active. Please log in.')
+        return redirect('login')
+    
+    except EmailVerification.DoesNotExist:
+        messages.error(request, 'Invalid verification link.')
+        return redirect('register')
+    except Exception as e:
+        messages.error(request, f'Verification error: {str(e)}')
+        return redirect('register')
 
 def about(request):
     return render(request, 'users/about.html')
@@ -523,8 +630,11 @@ def about(request):
 
 @staff_member_required
 def admin_user_management(request):
+    from django.core.paginator import Paginator
+    
     start_date_str = request.GET.get('start_date')
     end_date_str = request.GET.get('end_date')
+    username_search = request.GET.get('username_search', '').strip()
     start_date = None
     end_date = None
 
@@ -556,6 +666,35 @@ def admin_user_management(request):
     from core.models import Prediction
     prediction_stats = Prediction.objects.all()
 
+    # Recent reports and predictions for admin view - apply filters
+    recent_reports = MedicalReport.objects.all()
+    if start_date:
+        recent_reports = recent_reports.filter(uploaded_at__date__gte=start_date)
+    if end_date:
+        recent_reports = recent_reports.filter(uploaded_at__date__lte=end_date)
+    if username_search:
+        recent_reports = recent_reports.filter(user__username__icontains=username_search)
+    recent_reports = recent_reports.order_by('-uploaded_at')
+
+    recent_predictions = Prediction.objects.select_related('report', 'report__user').all()
+    if start_date:
+        recent_predictions = recent_predictions.filter(created_at__date__gte=start_date)
+    if end_date:
+        recent_predictions = recent_predictions.filter(created_at__date__lte=end_date)
+    if username_search:
+        recent_predictions = recent_predictions.filter(report__user__username__icontains=username_search)
+    recent_predictions = recent_predictions.order_by('-created_at')
+
+    # Pagination for reports and predictions
+    page_num = request.GET.get('page', 1)
+    page_pred_num = request.GET.get('page_pred', 1)
+    
+    reports_paginator = Paginator(recent_reports, 20)
+    page_obj = reports_paginator.get_page(page_num)
+    
+    predictions_paginator = Paginator(recent_predictions, 20)
+    pred_page_obj = predictions_paginator.get_page(page_pred_num)
+
     # Count predictions by result
     malignant_count = prediction_stats.filter(result='high').count()
     benign_count = prediction_stats.filter(result='medium').count()
@@ -583,6 +722,7 @@ def admin_user_management(request):
         'user_login_counts': user_login_counts,
         'start_date': start_date_str,
         'end_date': end_date_str,
+        'username_search': username_search,
         'user_count': user_count,
         'total_logins': total_logins,
         'average_logins': round(average_logins, 2),
@@ -590,6 +730,8 @@ def admin_user_management(request):
         'benign_count': benign_count,
         'normal_count': normal_count,
         'total_predictions': total_predictions,
+        'page_obj': page_obj,
+        'pred_page_obj': pred_page_obj,
     }
     return render(request, 'users/admin_user_management.html', context)
 # Contact form view
@@ -809,3 +951,106 @@ def download_prediction_pdf(request, prediction_id):
     response.write(pdf)
     return response
 
+
+@staff_member_required
+def export_reports_csv(request):
+    """Export medical reports as CSV"""
+    import csv
+    
+    # Get all reports or filtered reports
+    reports = MedicalReport.objects.all().order_by('-uploaded_at')
+    
+    # Apply filters if provided
+    start_date_str = request.GET.get('start_date')
+    end_date_str = request.GET.get('end_date')
+    username_search = request.GET.get('username_search', '').strip()
+    
+    if start_date_str:
+        try:
+            start_date = parse_date(start_date_str)
+            reports = reports.filter(uploaded_at__date__gte=start_date)
+        except:
+            pass
+    
+    if end_date_str:
+        try:
+            end_date = parse_date(end_date_str)
+            reports = reports.filter(uploaded_at__date__lte=end_date)
+        except:
+            pass
+    
+    if username_search:
+        reports = reports.filter(user__username__icontains=username_search)
+    
+    # Create CSV response
+    response = HttpResponse(content_type='text/csv')
+    response['Content-Disposition'] = 'attachment; filename="medical_reports.csv"'
+    
+    writer = csv.writer(response)
+    writer.writerow(['Report ID', 'User', 'Report Name', 'Type', 'Uploaded At', 'Patient ID', 'Notes'])
+    
+    for report in reports:
+        writer.writerow([
+            report.id,
+            report.user.username,
+            report.report_name or '',
+            report.get_report_type_display(),
+            report.uploaded_at.strftime('%Y-%m-%d %H:%M:%S'),
+            report.patient_id or '',
+            report.notes or ''
+        ])
+    
+    return response
+
+
+@staff_member_required
+def export_predictions_csv(request):
+    """Export predictions as CSV"""
+    import csv
+    
+    # Get all predictions or filtered predictions
+    predictions = Prediction.objects.select_related('report', 'report__user').order_by('-created_at')
+    
+    # Apply filters if provided
+    start_date_str = request.GET.get('start_date')
+    end_date_str = request.GET.get('end_date')
+    username_search = request.GET.get('username_search', '').strip()
+    
+    if start_date_str:
+        try:
+            start_date = parse_date(start_date_str)
+            predictions = predictions.filter(created_at__date__gte=start_date)
+        except:
+            pass
+    
+    if end_date_str:
+        try:
+            end_date = parse_date(end_date_str)
+            predictions = predictions.filter(created_at__date__lte=end_date)
+        except:
+            pass
+    
+    if username_search:
+        predictions = predictions.filter(report__user__username__icontains=username_search)
+    
+    # Create CSV response
+    response = HttpResponse(content_type='text/csv')
+    response['Content-Disposition'] = 'attachment; filename="predictions.csv"'
+    
+    writer = csv.writer(response)
+    writer.writerow(['Prediction ID', 'Report ID', 'User', 'Result', 'Confidence %', 'Created At', 'Findings'])
+    
+    for prediction in predictions:
+        # Sanitize findings to remove newlines for CSV
+        findings = prediction.findings.replace('\n', ' ').replace('\r', ' ') if prediction.findings else ''
+        writer.writerow([
+            prediction.id,
+            prediction.report.id,
+            prediction.report.user.username,
+            prediction.result,
+            prediction.confidence or 0,
+            prediction.created_at.strftime('%Y-%m-%d %H:%M:%S'),
+            findings
+        ])
+    
+    return response

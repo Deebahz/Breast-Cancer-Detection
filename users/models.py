@@ -3,9 +3,33 @@ from django.contrib.auth.models import User
 import random
 import string
 import datetime
+import secrets
 from django.utils import timezone
 from django.dispatch import receiver
 from django.contrib.auth.signals import user_logged_in
+
+
+class EmailVerification(models.Model):
+    """Email verification tokens for account confirmation"""
+    user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='email_verification')
+    token = models.CharField(max_length=255, unique=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField()
+    is_verified = models.BooleanField(default=False)
+
+    @staticmethod
+    def generate_token():
+        return secrets.token_urlsafe(32)
+
+    def is_expired(self):
+        return timezone.now() > self.expires_at
+
+    def __str__(self):
+        return f"Email verification for {self.user.username}"
+
+    class Meta:
+        verbose_name = "Email Verification"
+        verbose_name_plural = "Email Verifications"
 
 
 class EmailOTP(models.Model):
