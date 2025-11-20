@@ -146,7 +146,7 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 # Breast Cancer Detection Model Settings
 
-BREAST_CANCER_MODEL_PATH = os.environ.get('BEST_MODEL', os.path.join(BASE_DIR, 'models', 'best_model.pth'))
+BREAST_CANCER_MODEL_PATH = os.environ.get('BEST_FINAL_MODEL', os.path.join(BASE_DIR, 'models', 'best_final_model.pth'))
 # Example: 'C:/path/to/your/model/breast_cancer_cnn.pth'
 
 # Email backend configuration for Gmail SMTP with SSL

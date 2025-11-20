@@ -51,7 +51,11 @@ def load_model():
                 state_dict = torch.load(model_path, map_location=torch.device('cpu'))
                 new_state_dict = {}
                 for k, v in state_dict.items():
-                    if k == 'fc.3.weight':
+                    if k == 'fc.1.weight':
+                        new_state_dict['fc.0.weight'] = v
+                    elif k == 'fc.1.bias':
+                        new_state_dict['fc.0.bias'] = v
+                    elif k == 'fc.3.weight':
                         new_state_dict['fc.2.weight'] = v
                     elif k == 'fc.3.bias':
                         new_state_dict['fc.2.bias'] = v
@@ -519,68 +523,10 @@ def download_report_pdf(request, report_id):
         pass
 
     p.save()
-    # Instead of returning the raw PDF, encrypt and email it for safety
-    try:
-        buffer.seek(0)
-        # Determine recipient (report owner)
-        recipient = report.user.email if hasattr(report, 'user') else None
-
-        # Try to obtain or create a PDF password from prediction
-        try:
-            prediction = report.prediction
-            password = prediction.pdf_password or Prediction.generate_pdf_password()
-            if not prediction.pdf_password:
-                prediction.pdf_password = password
-                prediction.save(update_fields=['pdf_password'])
-        except Exception:
-            password = Prediction.generate_pdf_password()
-
-        encrypted_buf = encrypt_pdf(buffer, password)
-
-        # Send encrypted PDF to recipient
-        if recipient:
-            subject = f"Medical Report - {report.report_name or f'Report {report.id}'}"
-            body = (
-                f"Dear {report.user.first_name or report.user.username},\n\n"
-                "An encrypted copy of the requested medical report has been emailed to you. "
-                "Use the secure password provided to open the PDF.\n\n"
-                "If you did not request this, please contact support.\n\n"
-                "Best regards,\nCancerMamo Team"
-            )
-            email = EmailMessage(subject, body + f"\n\nPassword to open PDF: {password}", settings.DEFAULT_FROM_EMAIL, [recipient])
-            email.attach(f"report_{report.id}.pdf", encrypted_buf.getvalue(), 'application/pdf')
-            try:
-                email.send(fail_silently=False)
-                messages.success(request, f'An encrypted PDF has been sent to {recipient}.')
-                EncryptedPDFLog.objects.create(
-                    report=report,
-                    prediction=None,
-                    recipient=recipient,
-                    sent_by=request.user if hasattr(request, 'user') else None,
-                    success=True,
-                    note='Encrypted report emailed to recipient.'
-                )
-            except Exception as e:
-                messages.error(request, f'Failed to send encrypted report email: {e}')
-                EncryptedPDFLog.objects.create(
-                    report=report,
-                    prediction=None,
-                    recipient=recipient,
-                    sent_by=request.user if hasattr(request, 'user') else None,
-                    success=False,
-                    note=str(e)
-                )
-        else:
-            messages.error(request, 'Unable to determine recipient email for sending report.')
-
-    except Exception as e:
-        messages.error(request, f'Failed to send encrypted report: {e}')
-
-    finally:
-        buffer.close()
-
-    # Redirect back to an appropriate page
-    return redirect('admin_user_management')
+    pdf = buffer.getvalue()
+    buffer.close()
+    response.write(pdf)
+    return response
 
 @login_required
 def download_report_pdf_user(request, report_id):
@@ -937,37 +883,10 @@ def download_prediction_pdf_admin(request, prediction_id):
             print(f"Error adding Grad-CAM visualization: {e}")
 
     p.save()
-    try:
-        buffer.seek(0)
-        recipient = prediction.report.user.email if prediction.report and prediction.report.user else None
-
-        password = prediction.pdf_password or Prediction.generate_pdf_password()
-        if not prediction.pdf_password:
-            prediction.pdf_password = password
-            prediction.save(update_fields=['pdf_password'])
-
-        encrypted_buf = encrypt_pdf(buffer, password)
-
-        if recipient:
-            subject = f"Prediction Report - {prediction.id}"
-            body = (
-                f"Dear {prediction.report.user.first_name or prediction.report.user.username},\n\n"
-                "An encrypted copy of the requested prediction report has been emailed to you. Use the secure password provided to open the PDF.\n\n"
-                "Best regards,\nCancerMamo Team"
-            )
-            email = EmailMessage(subject, body, settings.DEFAULT_FROM_EMAIL, [recipient])
-            email.attach(f"prediction_{prediction.id}.pdf", encrypted_buf.getvalue(), 'application/pdf')
-            email.send(fail_silently=True)
-            messages.success(request, f'An encrypted PDF has been sent to {recipient}.')
-        else:
-            messages.error(request, 'Unable to determine recipient email to send prediction PDF.')
-
-    except Exception as e:
-        messages.error(request, f'Failed to send encrypted prediction PDF: {e}')
-    finally:
-        buffer.close()
-
-    return redirect('admin_user_management')
+    pdf = buffer.getvalue()
+    buffer.close()
+    response.write(pdf)
+    return response
 
 def predict_image(request):
     if request.method == 'POST' and request.FILES.get('image'):
